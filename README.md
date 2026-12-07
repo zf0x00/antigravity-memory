@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Antigravity Memory" width="112" />
+</p>
+
 # Antigravity Memory
 
 Persistent, workspace-scoped cross-chat memory for **Google Antigravity** (Antigravity IDE, Antigravity 2.0, and `agy` CLI) — built as a native Antigravity plugin combining **SQLite FTS5**, **`alibaba/zvec` (`0.8.1`)**, and local **`fastembed` MTEB ONNX embeddings** with **zero Ollama or external daemon dependencies**.
