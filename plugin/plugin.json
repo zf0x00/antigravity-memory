@@ -1,0 +1,11 @@
+{
+  "name": "antigravity-memory",
+  "displayName": "Antigravity Memory",
+  "description": "Persistent workspace-scoped cross-chat memory powered by SQLite FTS5, alibaba/zvec, and local MTEB ONNX embeddings.",
+  "version": "0.1.0",
+  "suggestedPrompts": [
+    "What did we work on in previous chats in this folder?",
+    "Search our past conversations and decisions for this project",
+    "Remember our project conventions and reindex past sessions"
+  ]
+}

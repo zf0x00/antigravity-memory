@@ -1,0 +1,13 @@
+Antigravity.dmg
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+dist/
+build/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+benchmarks/*.json

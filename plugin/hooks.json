@@ -1,0 +1,25 @@
+{
+  "antigravity-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/hook.sh SessionStart",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./scripts/hook.sh PreInvocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/hook.sh Stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

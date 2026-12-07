@@ -1,0 +1,516 @@
+"""In-process semantic vector index backed by alibaba/zvec and local embedders."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import math
+import os
+import shutil
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from .config import MemoryConfig, normalize_workspace_path
+
+_ZVEC_INITIALIZED = False
+_ZVEC_SCHEMA_VERSION = 3
+_QWEN3_INSTRUCT = (
+    "Instruct: Given a software engineering workspace search query, retrieve relevant "
+    "past chat summaries, architectural decisions, bug fixes, and code context.\nQuery: "
+)
+
+
+def _path_key(value: str) -> str:
+    """Return an ASCII hex digest for exact scalar matching in zvec."""
+    norm = normalize_workspace_path(value)
+    if not norm:
+        return ""
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def _path_tree_key(value: str) -> str:
+    """Encode every path prefix as fixed hex segments for safe LIKE prefix matching."""
+    norm = normalize_workspace_path(value)
+    if not norm or norm == "/":
+        return ""
+    parts = [p for p in norm.split("/") if p]
+    accum = ""
+    segments: list[str] = []
+    for part in parts:
+        accum += "/" + part
+        segments.append(hashlib.sha256(accum.encode("utf-8")).hexdigest()[:10])
+    return "/" + "/".join(segments)
+
+
+def _sql_quote(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _truncate_and_normalize(vec: Any, target_dim: int = 0) -> list[float]:
+    raw = [float(x) for x in vec]
+    if target_dim > 0 and target_dim < len(raw):
+        raw = raw[:target_dim]
+    norm = math.sqrt(sum(x * x for x in raw))
+    if norm > 0.0:
+        return [x / norm for x in raw]
+    return raw
+
+
+class LocalEmbedder:
+    """Lazy-loaded local ONNX embedder via fastembed (no Ollama or PyTorch required)."""
+
+    def __init__(
+        self,
+        model_name: str,
+        cache_dir: Path,
+        *,
+        target_dim: int = 0,
+        providers: tuple[str, ...] = (),
+    ) -> None:
+        self.model_name = model_name
+        self.cache_dir = Path(cache_dir)
+        self.target_dim = target_dim
+        self.providers = providers
+        self._model: Any = None
+        self._dim: Optional[int] = None
+
+    @staticmethod
+    def is_supported() -> bool:
+        try:
+            import fastembed  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    def _get_model(self) -> Any:
+        if self._model is None:
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+            from fastembed import TextEmbedding
+
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            kwargs: dict[str, Any] = {
+                "model_name": self.model_name,
+                "cache_dir": str(self.cache_dir),
+            }
+            if self.providers:
+                kwargs["providers"] = list(self.providers)
+            self._model = TextEmbedding(**kwargs)
+        return self._model
+
+    def dimension(self) -> int:
+        if self._dim is None:
+            if self.target_dim > 0:
+                self._dim = self.target_dim
+            else:
+                from fastembed import TextEmbedding
+
+                for entry in TextEmbedding.list_supported_models():
+                    if entry.get("model") == self.model_name and entry.get("dim"):
+                        self._dim = int(entry["dim"])
+                        break
+                if self._dim is None:
+                    self._dim = len(self.embed_query("dimension probe"))
+        return self._dim
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        model = self._get_model()
+        vectors = list(model.passage_embed(texts))
+        return [_truncate_and_normalize(vec, self.target_dim) for vec in vectors]
+
+    def embed_query(self, query: str) -> list[float]:
+        model = self._get_model()
+        vectors = list(model.query_embed([query]))
+        return _truncate_and_normalize(vectors[0], self.target_dim)
+
+
+class MLXEmbedder:
+    """Optional Apple Silicon MLX embedder (e.g. mlx-community/Qwen3-Embedding-0.6B-mxfp8)."""
+
+    def __init__(self, model_name: str, *, target_dim: int = 0) -> None:
+        self.model_name = model_name
+        self.target_dim = target_dim
+        self._model: Any = None
+        self._tokenizer: Any = None
+
+    @staticmethod
+    def is_supported() -> bool:
+        try:
+            import mlx_embeddings  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    def _load(self) -> tuple[Any, Any]:
+        if self._model is None:
+            from mlx_embeddings.utils import load
+
+            self._model, self._tokenizer = load(self.model_name)
+        return self._model, self._tokenizer
+
+    def _encode_batch(self, texts: list[str]) -> list[list[float]]:
+        import mlx.core as mx
+        from mlx_embeddings.utils import generate
+
+        model, tokenizer = self._load()
+        out = generate(model, tokenizer, texts=texts)
+        embeds = getattr(out, "text_embeds", None)
+        if embeds is None:
+            embeds = out
+        mx.eval(embeds)
+        return [_truncate_and_normalize(vec, self.target_dim) for vec in embeds.tolist()]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return self._encode_batch(texts)
+
+    def embed_query(self, query: str) -> list[float]:
+        formatted = f"{_QWEN3_INSTRUCT}{query}" if "qwen" in self.model_name.lower() else query
+        return self._encode_batch([formatted])[0]
+
+
+def build_embedder(config: MemoryConfig) -> Any:
+    """Select MLX or fastembed ONNX embedder according to config."""
+    use_mlx = config.embed_backend == "mlx" or (
+        config.embed_backend == "auto" and config.embed_model.startswith("mlx-community/")
+    )
+    if use_mlx:
+        return MLXEmbedder(config.embed_model, target_dim=config.embed_dim)
+    return LocalEmbedder(
+        config.embed_model,
+        config.models_cache_dir,
+        target_dim=config.embed_dim,
+        providers=config.ort_providers,
+    )
+
+
+class ZvecVectorStore:
+    """Process-coordinated semantic vector side-index powered by zvec."""
+
+    def __init__(
+        self,
+        config: MemoryConfig,
+        embedder: Optional[Any] = None,
+    ) -> None:
+        self.config = config
+        self.index_dir = Path(config.zvec_dir)
+        self.manifest_path = self.index_dir.parent / "zvec_manifest.json"
+        self.lock_path = self.index_dir.parent / "zvec.lock"
+        self.embedder = embedder or build_embedder(config)
+
+    def available(self) -> bool:
+        """Return True if vectors are enabled and zvec + embedder packages import."""
+        if not self.config.enable_vectors:
+            return False
+        try:
+            import zvec  # noqa: F401
+        except ImportError:
+            return False
+        if isinstance(self.embedder, (LocalEmbedder, MLXEmbedder)):
+            return self.embedder.is_supported()
+        return True
+
+    def needs_rebuild(self) -> bool:
+        if not self.index_dir.exists():
+            return True
+        manifest = self._read_manifest()
+        if not manifest:
+            return True
+        if manifest.get("schema_version") != _ZVEC_SCHEMA_VERSION:
+            return True
+        if manifest.get("model") != self.config.embed_model:
+            return True
+        if self.config.embed_dim > 0 and manifest.get("dim") != self.config.embed_dim:
+            return True
+        return False
+
+    def _init_zvec_logging(self) -> Any:
+        global _ZVEC_INITIALIZED
+        import zvec
+
+        if not _ZVEC_INITIALIZED:
+            log_dir = self.config.memory_dir / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            sys.stdout.flush()
+            saved_fd = os.dup(1)
+            try:
+                devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull_fd, 1)
+                finally:
+                    os.close(devnull_fd)
+                zvec.init(
+                    log_type=zvec.LogType.FILE,
+                    log_dir=str(log_dir),
+                    log_basename="zvec.log",
+                    log_level=zvec.LogLevel.WARN,
+                )
+            finally:
+                os.dup2(saved_fd, 1)
+                os.close(saved_fd)
+            _ZVEC_INITIALIZED = True
+        return zvec
+
+    @contextmanager
+    def _write_lock(self) -> Iterator[None]:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.lock_path, "a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _ensure_collection(self, zvec: Any, dim: int, read_only: bool = False) -> Any:
+        self.index_dir.parent.mkdir(parents=True, exist_ok=True)
+        manifest = self._read_manifest()
+        if manifest and (
+            manifest.get("dim") != dim
+            or manifest.get("model") != self.config.embed_model
+            or manifest.get("schema_version") != _ZVEC_SCHEMA_VERSION
+        ):
+            if read_only:
+                return None
+            if self.index_dir.exists():
+                shutil.rmtree(self.index_dir, ignore_errors=True)
+
+        if self.index_dir.exists() and any(self.index_dir.iterdir()):
+            try:
+                opt = zvec.CollectionOption(read_only=read_only, enable_mmap=True)
+                return zvec.open(str(self.index_dir), opt)
+            except Exception:
+                if read_only:
+                    return None
+                shutil.rmtree(self.index_dir, ignore_errors=True)
+
+        if read_only:
+            return None
+
+        schema = zvec.CollectionSchema(
+            name="antigravity_memory",
+            fields=[
+                zvec.FieldSchema(
+                    "doc_kind",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(),
+                ),
+                zvec.FieldSchema(
+                    "scope",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(),
+                ),
+                zvec.FieldSchema(
+                    "ws_tree",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(enable_extended_wildcard=True),
+                ),
+                zvec.FieldSchema(
+                    "repo_key",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(),
+                ),
+                zvec.FieldSchema(
+                    "workspace_path",
+                    zvec.DataType.STRING,
+                ),
+                zvec.FieldSchema(
+                    "category",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(),
+                ),
+                zvec.FieldSchema(
+                    "source_id",
+                    zvec.DataType.STRING,
+                    index_param=zvec.InvertIndexParam(),
+                ),
+            ],
+            vectors=zvec.VectorSchema(
+                "embedding",
+                zvec.DataType.VECTOR_FP32,
+                dim,
+                index_param=zvec.HnswIndexParam(
+                    metric_type=zvec.MetricType.COSINE,
+                    m=16,
+                    ef_construction=100,
+                ),
+            ),
+        )
+        col = zvec.create_and_open(str(self.index_dir), schema)
+        self._write_manifest(
+            {
+                "model": self.config.embed_model,
+                "dim": dim,
+                "schema_version": _ZVEC_SCHEMA_VERSION,
+            }
+        )
+        return col
+
+    def _read_manifest(self) -> dict[str, Any]:
+        if not self.manifest_path.is_file():
+            return {}
+        try:
+            loaded = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_manifest(self, payload: dict[str, Any]) -> None:
+        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def upsert_items(self, items: list[dict[str, Any]]) -> int:
+        """Embed and upsert memory/session/turn items into zvec under a write lock."""
+        if not items or not self.available():
+            return 0
+        zvec = self._init_zvec_logging()
+        texts = [str(item["text"]) for item in items]
+        vectors = self.embedder.embed_documents(texts)
+        if not vectors:
+            return 0
+        dim = len(vectors[0])
+        docs = [
+            zvec.Doc(
+                id=str(item["id"]),
+                vectors={"embedding": vec},
+                fields={
+                    "doc_kind": str(item.get("doc_kind", "memory")),
+                    "scope": str(item.get("scope", "workspace")),
+                    "ws_tree": _path_tree_key(item.get("workspace_path", "")),
+                    "repo_key": _path_key(item.get("repo_root", "")),
+                    "workspace_path": normalize_workspace_path(item.get("workspace_path", "")),
+                    "category": str(item.get("category", "")),
+                    "source_id": str(item.get("source_id", "")),
+                },
+            )
+            for item, vec in zip(items, vectors)
+        ]
+
+        with self._write_lock():
+            col = self._ensure_collection(zvec, dim, read_only=False)
+            try:
+                for start in range(0, len(docs), 64):
+                    col.upsert(docs[start : start + 64])
+                col.flush()
+            finally:
+                col.close()
+        return len(docs)
+
+    def delete_ids(self, doc_ids: list[str]) -> None:
+        """Delete vector records by ID when a memory is superseded or forgotten."""
+        if not doc_ids or not self.available() or not self.index_dir.exists():
+            return
+        zvec = self._init_zvec_logging()
+        manifest = self._read_manifest()
+        dim = int(manifest.get("dim", 0) or 0)
+        if dim <= 0:
+            return
+        with self._write_lock():
+            col = self._ensure_collection(zvec, dim, read_only=False)
+            if col is None:
+                return
+            try:
+                col.delete([str(doc_id) for doc_id in doc_ids])
+                col.flush()
+            finally:
+                col.close()
+
+    def search(
+        self,
+        query: str,
+        *,
+        workspace_path: str = "",
+        repo_root: str = "",
+        scope: str = "all",
+        doc_kind: str = "",
+        category: str = "",
+        topk: int = 12,
+    ) -> list[dict[str, Any]]:
+        """Query zvec using cosine similarity and exact + subfolder + repo metadata filters."""
+        if not query.strip() or not self.available() or not self.index_dir.exists():
+            return []
+        manifest = self._read_manifest()
+        dim = int(manifest.get("dim", 0) or 0)
+        if dim <= 0:
+            return []
+
+        zvec = self._init_zvec_logging()
+        qvec = self.embedder.embed_query(query)
+        if len(qvec) != dim:
+            return []
+
+        ws_tree = _path_tree_key(workspace_path)
+        repo_key = _path_key(repo_root)
+        clauses: list[str] = []
+        if doc_kind:
+            clauses.append(f"doc_kind = {_sql_quote(doc_kind)}")
+        if category:
+            clauses.append(f"category = {_sql_quote(category)}")
+        if scope == "global":
+            clauses.append("scope = 'global'")
+        elif scope == "workspace" and ws_tree:
+            ws_parts = [
+                f"ws_tree = {_sql_quote(ws_tree)}",
+                f"ws_tree LIKE {_sql_quote(ws_tree + '/%')}",
+            ]
+            if repo_key:
+                ws_parts.append(f"repo_key = {_sql_quote(repo_key)}")
+            clauses.append(f"({' OR '.join(ws_parts)})")
+        elif ws_tree:
+            ws_parts = [
+                f"ws_tree = {_sql_quote(ws_tree)}",
+                f"ws_tree LIKE {_sql_quote(ws_tree + '/%')}",
+                "scope = 'global'",
+            ]
+            if repo_key:
+                ws_parts.append(f"repo_key = {_sql_quote(repo_key)}")
+            clauses.append(f"({' OR '.join(ws_parts)})")
+
+        filter_expr = " AND ".join(clauses) if clauses else None
+        col = self._ensure_collection(zvec, dim, read_only=True)
+        if col is None:
+            return []
+        try:
+            hits = col.query(
+                zvec.Query(field_name="embedding", vector=qvec),
+                topk=topk,
+                filter=filter_expr,
+            )
+        finally:
+            col.close()
+
+        results: list[dict[str, Any]] = []
+        for hit in hits:
+            fields = dict(getattr(hit, "fields", {}) or {})
+            distance = float(getattr(hit, "score", 1.0) or 0.0)
+            similarity = max(0.0, 1.0 - distance)
+            results.append(
+                {
+                    "id": str(hit.id),
+                    "similarity": round(similarity, 4),
+                    "doc_kind": fields.get("doc_kind", ""),
+                    "scope": fields.get("scope", ""),
+                    "workspace_path": fields.get("workspace_path", ""),
+                    "category": fields.get("category", ""),
+                    "source_id": fields.get("source_id", ""),
+                }
+            )
+        return results
+
+    def status(self) -> dict[str, Any]:
+        manifest = self._read_manifest()
+        return {
+            "enabled": self.config.enable_vectors,
+            "available": self.available(),
+            "backend": type(self.embedder).__name__,
+            "model": self.config.embed_model,
+            "configured_dim": self.config.embed_dim,
+            "ort_providers": list(self.config.ort_providers),
+            "index_dir": str(self.index_dir),
+            "indexed_model": manifest.get("model", ""),
+            "indexed_dim": manifest.get("dim", 0),
+        }
