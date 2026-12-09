@@ -8,4 +8,4 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 export PYTHONWARNINGS=ignore
 export TOKENIZERS_PARALLELISM=false
 
-exec "$PY_BIN" -m antigravity_memory.cli mcp
+exec "$PY_BIN" -m one_memory.cli mcp

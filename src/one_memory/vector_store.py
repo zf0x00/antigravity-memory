@@ -257,14 +257,24 @@ class ZvecVectorStore:
         return zvec
 
     @contextmanager
-    def _write_lock(self) -> Iterator[None]:
+    def _file_lock(self, *, shared: bool = False) -> Iterator[None]:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.lock_path, "a+", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
             try:
                 yield
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    @contextmanager
+    def _write_lock(self) -> Iterator[None]:
+        with self._file_lock(shared=False):
+            yield
+
+    @contextmanager
+    def _read_lock(self) -> Iterator[None]:
+        with self._file_lock(shared=True):
+            yield
 
     def _ensure_collection(self, zvec: Any, dim: int, read_only: bool = False) -> Any:
         self.index_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -292,7 +302,7 @@ class ZvecVectorStore:
             return None
 
         schema = zvec.CollectionSchema(
-            name="antigravity_memory",
+            name="one_memory",
             fields=[
                 zvec.FieldSchema(
                     "doc_kind",
@@ -471,17 +481,18 @@ class ZvecVectorStore:
             clauses.append(f"({' OR '.join(ws_parts)})")
 
         filter_expr = " AND ".join(clauses) if clauses else None
-        col = self._ensure_collection(zvec, dim, read_only=True)
-        if col is None:
-            return []
-        try:
-            hits = col.query(
-                zvec.Query(field_name="embedding", vector=qvec),
-                topk=topk,
-                filter=filter_expr,
-            )
-        finally:
-            col.close()
+        with self._read_lock():
+            col = self._ensure_collection(zvec, dim, read_only=True)
+            if col is None:
+                return []
+            try:
+                hits = col.query(
+                    zvec.Query(field_name="embedding", vector=qvec),
+                    topk=topk,
+                    filter=filter_expr,
+                )
+            finally:
+                col.close()
 
         results: list[dict[str, Any]] = []
         for hit in hits:

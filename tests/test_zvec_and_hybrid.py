@@ -5,10 +5,10 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from antigravity_memory.config import MemoryConfig, normalize_workspace_path
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.search import hybrid_search
-from antigravity_memory.vector_store import ZvecVectorStore
+from one_memory.config import MemoryConfig, normalize_workspace_path
+from one_memory.db import MemoryStore
+from one_memory.search import hybrid_search
+from one_memory.vector_store import ZvecVectorStore
 
 
 class KeywordHashEmbedder:
@@ -45,8 +45,8 @@ def test_zvec_upsert_filter_delete_and_hybrid_search(tmp_path: Path, monkeypatch
     ws_a.mkdir(parents=True)
     ws_b.mkdir(parents=True)
 
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "true")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "true")
     cfg = MemoryConfig.load()
     embedder = KeywordHashEmbedder()
     vstore = ZvecVectorStore(cfg, embedder=embedder)
@@ -131,7 +131,7 @@ def test_zvec_upsert_filter_delete_and_hybrid_search(tmp_path: Path, monkeypatch
             }
         ]
     )
-    monkeypatch.setattr("antigravity_memory.search.ZvecVectorStore", lambda c: ZvecVectorStore(c, embedder=embedder))
+    monkeypatch.setattr("one_memory.search.ZvecVectorStore", lambda c: ZvecVectorStore(c, embedder=embedder))
     hybrid = hybrid_search(cfg, "login token issue", workspace_path=str(ws_a), use_vectors=True)
     assert hybrid["vector_search_used"] is True
     assert hybrid["memories"][0]["id"] == mem_auth["id"]
@@ -144,8 +144,8 @@ def test_zvec_init_does_not_leak_to_stdout(tmp_path: Path, monkeypatch) -> None:
 
     gemini = tmp_path / ".gemini"
     code = (
-        "import antigravity_memory.vector_store as vs; "
-        "from antigravity_memory.config import MemoryConfig; "
+        "import one_memory.vector_store as vs; "
+        "from one_memory.config import MemoryConfig; "
         "vs._ZVEC_INITIALIZED = False; "
         "v = vs.ZvecVectorStore(MemoryConfig.load()); "
         "v._init_zvec_logging()"
@@ -154,7 +154,7 @@ def test_zvec_init_does_not_leak_to_stdout(tmp_path: Path, monkeypatch) -> None:
         [sys.executable, "-c", code],
         env={
             "PATH": "/usr/bin:/bin",
-            "ANTIGRAVITY_GEMINI_HOME": str(gemini),
+            "ONE_MEMORY_GEMINI_HOME": str(gemini),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
         },
         capture_output=True,
@@ -165,8 +165,8 @@ def test_zvec_init_does_not_leak_to_stdout(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_zvec_subfolder_alignment_matryoshka_and_incremental_sync(tmp_path: Path, monkeypatch) -> None:
-    from antigravity_memory.importer import sync_pending_vectors
-    from antigravity_memory.vector_store import _truncate_and_normalize
+    from one_memory.importer import sync_pending_vectors
+    from one_memory.vector_store import _truncate_and_normalize
 
     truncated = _truncate_and_normalize([3.0, 4.0, 99.0, 99.0], target_dim=2)
     assert len(truncated) == 2
@@ -177,8 +177,8 @@ def test_zvec_subfolder_alignment_matryoshka_and_incremental_sync(tmp_path: Path
     sub_ws = parent_ws / "packages" / "api"
     sub_ws.mkdir(parents=True)
 
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "true")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "true")
     cfg = MemoryConfig.load()
     embedder = KeywordHashEmbedder()
     vstore = ZvecVectorStore(cfg, embedder=embedder)

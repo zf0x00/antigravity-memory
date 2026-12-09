@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from antigravity_memory.config import (
+from one_memory.config import (
     MemoryConfig,
     find_git_root,
     normalize_workspace_path,
     parse_workspace_uris,
 )
-from antigravity_memory.db import MemoryStore, build_fts_query, recency_boost
+from one_memory.db import MemoryStore, build_fts_query, recency_boost
 
 
 def test_path_and_uri_normalization(tmp_path: Path) -> None:
@@ -131,15 +131,24 @@ def test_parent_home_dir_does_not_bleed_into_child_project(tmp_path: Path) -> No
 
 
 def test_config_load_respects_env(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(tmp_path / ".gemini"))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_EMBED_DIM", "384")
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ORT_PROVIDERS", "CoreMLExecutionProvider,CPUExecutionProvider")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(tmp_path / ".gemini"))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "false")
+    monkeypatch.setenv("ONE_MEMORY_EMBED_DIM", "384")
+    monkeypatch.setenv("ONE_MEMORY_ORT_PROVIDERS", "CoreMLExecutionProvider,CPUExecutionProvider")
     cfg = MemoryConfig.load()
     assert cfg.db_path == tmp_path / ".gemini" / "memory" / "memory.sqlite"
     assert cfg.enable_vectors is False
     assert cfg.embed_dim == 384
     assert cfg.ort_providers == ("CoreMLExecutionProvider", "CPUExecutionProvider")
+
+    # Legacy ANTIGRAVITY_MEMORY_* variables remain supported as fallback
+    monkeypatch.delenv("ONE_MEMORY_GEMINI_HOME")
+    monkeypatch.delenv("ONE_MEMORY_ENABLE_VECTORS")
+    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(tmp_path / ".legacy_gemini"))
+    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
+    legacy_cfg = MemoryConfig.load()
+    assert legacy_cfg.db_path == tmp_path / ".legacy_gemini" / "memory" / "memory.sqlite"
+    assert legacy_cfg.enable_vectors is False
 
 
 def test_identifier_expansion_recency_and_subagent_filtering(tmp_path: Path) -> None:
@@ -237,7 +246,7 @@ def test_older_workspace_not_hidden_by_250_newer_sessions(tmp_path: Path) -> Non
 def test_clean_extracted_path_and_schema_v3_migration(tmp_path: Path) -> None:
     import json
     import sqlite3
-    from antigravity_memory.config import clean_extracted_path, clean_file_list
+    from one_memory.config import clean_extracted_path, clean_file_list
 
     assert clean_extracted_path("app/%28dashboard%29/page.tsx.") == "app/(dashboard)/page.tsx"
     assert clean_extracted_path("app/api/reports/[id]/route.ts)") == "app/api/reports/[id]/route.ts"

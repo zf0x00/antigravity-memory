@@ -23,12 +23,12 @@ sys.path.insert(0, str(BENCH_DIR))
 
 from _dataset import BENCHMARK_QUERIES, load_isolated_config, seed_corpus
 
-from antigravity_memory.config import MemoryConfig
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.hooks import _query_warm_recall_socket
-from antigravity_memory.importer import import_all_surfaces
-from antigravity_memory.mcp_server import MCP_MAX_RESPONSE_CHARS, MemoryMCPServer, RecallSocketServer
-from antigravity_memory.vector_store import ZvecVectorStore
+from one_memory.config import MemoryConfig
+from one_memory.db import MemoryStore
+from one_memory.hooks import _query_warm_recall_socket
+from one_memory.importer import import_all_surfaces
+from one_memory.mcp_server import MCP_MAX_RESPONSE_CHARS, MemoryMCPServer, RecallSocketServer
+from one_memory.vector_store import ZvecVectorStore
 
 HOOK_SH = REPO_ROOT / "plugin" / "scripts" / "hook.sh"
 MCP_SH = REPO_ROOT / "plugin" / "scripts" / "mcp-server.sh"
@@ -113,11 +113,11 @@ def benchmark_hooks(real_cfg: MemoryConfig, *, iterations: int = 10, synthetic_o
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(tmp_dir),
-            "ANTIGRAVITY_GEMINI_HOME": str(tmp_dir / ".gemini"),
-            "ANTIGRAVITY_MEMORY_DB": str(tmp_db),
-            "ANTIGRAVITY_MEMORY_LOG": str(tmp_dir / "worker.log"),
-            "ANTIGRAVITY_MEMORY_RECALL_SOCK": str(tmp_dir / "no_recall.sock"),
-            "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "false",
+            "ONE_MEMORY_GEMINI_HOME": str(tmp_dir / ".gemini"),
+            "ONE_MEMORY_DB": str(tmp_db),
+            "ONE_MEMORY_LOG": str(tmp_dir / "worker.log"),
+            "ONE_MEMORY_RECALL_SOCK": str(tmp_dir / "no_recall.sock"),
+            "ONE_MEMORY_ENABLE_VECTORS": "false",
         }
 
         session_start_times: list[float] = []
@@ -334,12 +334,13 @@ def benchmark_mcp_cold_vs_warm(real_cfg: MemoryConfig, *, synthetic_only: bool =
         ]
 
         env = os.environ.copy()
+        env["ONE_MEMORY_WORKSPACE_PATH"] = ""
         env["ANTIGRAVITY_CONVERSATION_ID"] = ""
-        env["ANTIGRAVITY_MEMORY_ENABLE_VECTORS"] = "true"
-        env["ANTIGRAVITY_MEMORY_DB"] = str(cfg.db_path)
-        env["ANTIGRAVITY_MEMORY_ZVEC_DIR"] = str(cfg.zvec_dir)
-        env["ANTIGRAVITY_MEMORY_MODELS_DIR"] = str(real_cfg.models_cache_dir)
-        env["ANTIGRAVITY_MEMORY_RECALL_SOCK"] = str(tmp_dir / "bench_mcp.sock")
+        env["ONE_MEMORY_ENABLE_VECTORS"] = "true"
+        env["ONE_MEMORY_DB"] = str(cfg.db_path)
+        env["ONE_MEMORY_ZVEC_DIR"] = str(cfg.zvec_dir)
+        env["ONE_MEMORY_MODELS_DIR"] = str(real_cfg.models_cache_dir)
+        env["ONE_MEMORY_RECALL_SOCK"] = str(tmp_dir / "bench_mcp.sock")
 
         proc = subprocess.Popen(
             [str(MCP_SH)],
@@ -439,12 +440,12 @@ def benchmark_warm_socket_and_budget(real_cfg: MemoryConfig, *, iterations: int 
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": str(tmp_dir),
-                "ANTIGRAVITY_GEMINI_HOME": str(tmp_dir / ".gemini"),
-                "ANTIGRAVITY_MEMORY_DB": str(cfg.db_path),
-                "ANTIGRAVITY_MEMORY_ZVEC_DIR": str(cfg.zvec_dir),
-                "ANTIGRAVITY_MEMORY_MODELS_DIR": str(real_cfg.models_cache_dir),
-                "ANTIGRAVITY_MEMORY_RECALL_SOCK": str(cfg.recall_socket_path),
-                "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "true",
+                "ONE_MEMORY_GEMINI_HOME": str(tmp_dir / ".gemini"),
+                "ONE_MEMORY_DB": str(cfg.db_path),
+                "ONE_MEMORY_ZVEC_DIR": str(cfg.zvec_dir),
+                "ONE_MEMORY_MODELS_DIR": str(real_cfg.models_cache_dir),
+                "ONE_MEMORY_RECALL_SOCK": str(cfg.recall_socket_path),
+                "ONE_MEMORY_ENABLE_VECTORS": "true",
             }
             for idx in range(iterations):
                 t0 = time.perf_counter()
@@ -519,9 +520,9 @@ def benchmark_full_import_fts(real_cfg: MemoryConfig, *, synthetic_only: bool = 
             tmp_dir,
             real_cfg.models_cache_dir,
             overrides={
-                "ANTIGRAVITY_GEMINI_HOME": str(real_cfg.gemini_home),
-                "ANTIGRAVITY_MEMORY_DB": str(tmp_dir / "bench_import.sqlite"),
-                "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "false",
+                "ONE_MEMORY_GEMINI_HOME": str(real_cfg.gemini_home),
+                "ONE_MEMORY_DB": str(tmp_dir / "bench_import.sqlite"),
+                "ONE_MEMORY_ENABLE_VECTORS": "false",
             },
         )
         t0 = time.perf_counter()
@@ -541,7 +542,7 @@ def benchmark_full_import_fts(real_cfg: MemoryConfig, *, synthetic_only: bool = 
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Reproducible benchmark suite for antigravity-memory.")
+    parser = argparse.ArgumentParser(description="Reproducible benchmark suite for OneMemory (one-memory).")
     parser.add_argument(
         "--synthetic-only",
         action="store_true",

@@ -1,7 +1,8 @@
-"""Zero-dependency JSON-RPC 2.0 stdio MCP server for antigravity-memory."""
+"""Zero-dependency JSON-RPC 2.0 stdio MCP server for OneMemory (one-memory)."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
@@ -38,6 +39,7 @@ def _compact_memory(item: dict[str, Any]) -> dict[str, Any]:
         "id": item.get("id", ""),
         "scope": item.get("scope", "workspace"),
         "category": item.get("category", "fact"),
+        "source_app": item.get("source_app", "antigravity"),
         "content": _truncate_text(item.get("content", ""), 360),
         "workspace_path": item.get("workspace_path", ""),
         "updated_at": item.get("updated_at", ""),
@@ -237,13 +239,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_reindex",
-        "description": "Import or refresh local Antigravity App, CLI, and IDE conversations into the memory & zvec vector index.",
+        "description": "Import or refresh local Antigravity, Claude Code, and Codex conversations into the memory & zvec vector index.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "workspace_path": {
                     "type": "string",
-                    "description": "Optional workspace path filter; omit to index all Antigravity workspaces.",
+                    "description": "Optional workspace path filter; omit to index all workspaces across harnesses.",
+                },
+                "surfaces": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["antigravity", "claude-code", "codex"]},
+                    "description": "Optional list of harnesses to reindex (defaults to all).",
                 },
                 "sync_vectors": {"type": "boolean", "default": True},
             },
@@ -284,8 +291,21 @@ class MemoryMCPServer:
         raw = args.get("workspace_path")
         if raw:
             return normalize_workspace_path(str(raw))
-        env_ws = os.environ.get("ANTIGRAVITY_WORKSPACE_PATH") or os.getcwd()
+        env_ws = (
+            os.environ.get("ONE_MEMORY_WORKSPACE_PATH")
+            or os.environ.get("ANTIGRAVITY_WORKSPACE_PATH")
+            or os.environ.get("CLAUDE_PROJECT_DIR")
+            or os.getcwd()
+        )
         return normalize_workspace_path(env_ws)
+
+    def _current_conv_id(self) -> str:
+        return (
+            os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            or os.environ.get("CLAUDE_SESSION_ID")
+            or os.environ.get("CODEX_THREAD_ID")
+            or ""
+        )
 
     def _tool_search(self, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query", "")).strip()
@@ -295,7 +315,7 @@ class MemoryMCPServer:
         scope = str(args.get("scope", "all"))
         category = str(args.get("category", ""))
         limit = max(1, min(MCP_MAX_SEARCH_LIMIT, int(args.get("limit", 6))))
-        exclude_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+        exclude_id = self._current_conv_id()
         with self._search_lock:
             raw = hybrid_search(
                 self.config,
@@ -347,7 +367,7 @@ class MemoryMCPServer:
         category = str(args.get("category", "fact"))
         tags = args.get("tags") or []
         replaces_id = str(args.get("replaces_id", ""))
-        conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+        conv_id = self._current_conv_id()
 
         with MemoryStore(self.config.db_path) as store:
             saved = store.save_memory(
@@ -357,6 +377,7 @@ class MemoryMCPServer:
                 workspace_path=ws,
                 source_conversation_id=conv_id,
                 source_type="explicit",
+                source_app=self.config.harness,
                 tags=[str(t) for t in tags],
                 confidence=1.0,
                 replaces_id=replaces_id,
@@ -366,23 +387,24 @@ class MemoryMCPServer:
         vstore = self._vector_store
         if vstore.available():
             try:
-                if replaces_id:
-                    vstore.delete_ids([replaces_id])
-                repo_root = find_git_root(saved["workspace_path"]) if saved["workspace_path"] else ""
-                vstore.upsert_items(
-                    [
-                        {
-                            "id": saved["id"],
-                            "text": saved["content"],
-                            "doc_kind": "memory",
-                            "scope": saved["scope"],
-                            "workspace_path": saved["workspace_path"],
-                            "repo_root": repo_root,
-                            "category": saved["category"],
-                            "source_id": saved["id"],
-                        }
-                    ]
-                )
+                with self._search_lock:
+                    if replaces_id:
+                        vstore.delete_ids([replaces_id])
+                    repo_root = find_git_root(saved["workspace_path"]) if saved["workspace_path"] else ""
+                    vstore.upsert_items(
+                        [
+                            {
+                                "id": saved["id"],
+                                "text": saved["content"],
+                                "doc_kind": "memory",
+                                "scope": saved["scope"],
+                                "workspace_path": saved["workspace_path"],
+                                "repo_root": repo_root,
+                                "category": saved["category"],
+                                "source_id": saved["id"],
+                            }
+                        ]
+                    )
                 vector_synced = True
             except Exception:
                 vector_synced = False
@@ -400,7 +422,8 @@ class MemoryMCPServer:
         vstore = self._vector_store
         if vstore.available():
             try:
-                vstore.delete_ids([memory_id])
+                with self._search_lock:
+                    vstore.delete_ids([memory_id])
             except Exception:
                 pass
         return res
@@ -410,7 +433,7 @@ class MemoryMCPServer:
         scope = str(args.get("scope", "all"))
         category = str(args.get("category", ""))
         limit = max(1, min(MCP_MAX_LIST_LIMIT, int(args.get("limit", 8))))
-        exclude_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+        exclude_id = self._current_conv_id()
         with MemoryStore(self.config.db_path) as store:
             memories = store.list_memories(
                 workspace_path=ws, scope=scope, category=category, limit=limit
@@ -460,11 +483,19 @@ class MemoryMCPServer:
     def _tool_reindex(self, args: dict[str, Any]) -> dict[str, Any]:
         ws = str(args.get("workspace_path", "")).strip()
         sync_vectors = bool(args.get("sync_vectors", True))
-        report = import_all_surfaces(
-            self.config,
-            workspace_filter=ws,
-            sync_vectors=sync_vectors,
+        raw_surfaces = args.get("surfaces")
+        surfaces = (
+            {str(s) for s in raw_surfaces if s}
+            if isinstance(raw_surfaces, list) and raw_surfaces
+            else None
         )
+        with self._search_lock:
+            report = import_all_surfaces(
+                self.config,
+                workspace_filter=ws,
+                sync_vectors=sync_vectors,
+                surfaces=surfaces,
+            )
         report["vector_status"] = self._vector_store.status()
         return report
 
@@ -493,7 +524,7 @@ class MemoryMCPServer:
                 "result": {
                     "protocolVersion": proto,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "antigravity-memory", "version": __version__},
+                    "serverInfo": {"name": "one-memory", "version": __version__},
                 },
             }
 
@@ -561,6 +592,9 @@ class RecallSocketServer:
     def __init__(self, mcp_server: MemoryMCPServer, socket_path: Path) -> None:
         self.mcp_server = mcp_server
         self.socket_path = Path(socket_path)
+        self.lock_path = Path(str(self.socket_path) + ".lock")
+        self._lock_file: Any = None
+        self._owns_socket = False
         self._sock: socket.socket | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -568,6 +602,16 @@ class RecallSocketServer:
     def start(self) -> bool:
         try:
             self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_handle = open(self.lock_path, "a+", encoding="utf-8")
+            try:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                # Another active MCP process already owns the warm recall socket.
+                lock_handle.close()
+                return False
+
+            self._lock_file = lock_handle
+            self._owns_socket = True
             if self.socket_path.exists():
                 self.socket_path.unlink()
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -581,7 +625,20 @@ class RecallSocketServer:
             return True
         except OSError:
             self._sock = None
+            self._release_lock()
             return False
+
+    def _release_lock(self) -> None:
+        if self._lock_file is not None:
+            try:
+                fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                self._lock_file.close()
+            except OSError:
+                pass
+            self._lock_file = None
 
     def _serve_loop(self) -> None:
         assert self._sock is not None
@@ -617,11 +674,13 @@ class RecallSocketServer:
             except OSError:
                 pass
             self._sock = None
-        if self.socket_path.exists():
+        if self._owns_socket and self.socket_path.exists():
             try:
                 self.socket_path.unlink()
             except OSError:
                 pass
+        self._owns_socket = False
+        self._release_lock()
 
 
 def serve_stdio(

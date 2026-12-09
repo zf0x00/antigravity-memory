@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Antigravity Memory" width="112" />
+  <img src="assets/icon.png" alt="OneMemory" width="112" />
 </p>
 
-# Antigravity Memory
+# OneMemory (`one-memory`)
 
-Persistent, workspace-scoped cross-chat memory for **Google Antigravity** (Antigravity IDE, Antigravity 2.0, and `agy` CLI) — built as a native Antigravity plugin combining **SQLite FTS5**, **`alibaba/zvec` (`0.8.1`)**, and local **`fastembed` MTEB ONNX embeddings** with **zero Ollama or external daemon dependencies**.
+**One shared, local persistent memory across every AI coding harness** — connecting **Google Antigravity** (IDE, 2.0, `agy` CLI), **Claude Code** (`claude` CLI & Desktop), **OpenAI / ChatGPT Codex** (`codex` CLI & App), **Cursor**, **OpenCode**, **Gemini CLI**, **Claude Desktop**, **Windsurf**, and any stdio MCP client. Built on **SQLite FTS5**, **`alibaba/zvec` (`0.8.1`)**, and local **`fastembed` MTEB ONNX embeddings** with **zero Ollama or external daemon dependencies**.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
@@ -13,46 +13,404 @@ Persistent, workspace-scoped cross-chat memory for **Google Antigravity** (Antig
 
 ## Why This Exists
 
-Out of the box, opening a new chat in the same workspace starts with zero memory of prior sessions' architectural decisions, conventions, or bug root causes. `antigravity-memory` solves this natively via Antigravity's plugin lifecycle (`hooks.json` + `mcp_config.json` + `rules/AGENTS.md` + `skills/memory/SKILL.md`) without modifying the Antigravity binary or running heavy local LLM daemons.
+Out of the box, opening a new chat — or switching between **Antigravity**, **Claude Code**, **ChatGPT Codex**, **Cursor**, or **OpenCode** on the same repository — starts with isolated memory. Decisions, conventions, and bug root causes made in one tool stay trapped there.
 
-## Architecture
-
-1. **Lifecycle Hooks ([`plugin/hooks.json`](plugin/hooks.json))**
-   - **`SessionStart`** (~`85 ms` cold): Reads workspace-scoped learned facts, pending tasks, and recent session summaries from `~/.gemini/memory/memory.sqlite` (with automatic refresh of modified sibling sessions and fallback to Antigravity session summaries), injecting a bounded `<ANTIGRAVITY_MEMORY>` block before Turn 1.
-   - **`PreInvocation`** (~`90 ms` via warm socket, ~`74 ms` FTS5 fallback): Runs once per unique user prompt (deduped across multi-step tool loops) and skips trivial confirmations (`"yes"`, `"continue"`, `"ok"`). Queries the MCP server's warm `RecallSocketServer` (`AF_UNIX`) for **`~12 ms`** hybrid semantic + BM25 recall without reloading ONNX weights.
-   - **`Stop`** (~`68 ms`): Spawns a detached background worker to incrementally parse `transcript.jsonl` / `transcript_full.jsonl`, extract durable decisions/conventions/bugfixes, sanitize touched file paths, update session summaries, and sync `zvec` embeddings.
-2. **Bounded Stdio MCP Server ([`plugin/mcp_config.json`](plugin/mcp_config.json))**
-   - Exposes `memory_search`, `memory_save`, `memory_forget`, `memory_list`, `memory_session_detail` (with `offset` paging), `memory_reindex`, and `memory_prune` over JSON-RPC 2.0 `stdio`.
-   - Enforces a strict **`7,500`-character** compact JSON payload cap across search, list, and detail tools so responses stay inline (~1.8K tokens max) and never bloat context windows or spill giant temp files.
-   - Hosts `RecallSocketServer` so hooks share the already-warm ONNX runtime (`BAAI/bge-small-en-v1.5`, 384d quantized) and `zvec` HNSW index.
-3. **Workspace Isolation & Graceful Degradation**
-   - Matches exact workspace path, child subdirectories, or shared Git repository root (`repo_root`) while preventing generic parent folders (like `~`) from bleeding across unrelated repos.
-   - Automatically degrades cleanly to zero-dependency SQLite FTS5 (`stdlib sqlite3`) if vector packages aren't installed.
+**OneMemory** gives all of your coding harnesses **one shared local brain** (`~/.gemini/memory/memory.sqlite` + `zvec_index` + warm `recall.sock`):
+- **Cross-harness continuity:** Save a decision in Claude Code or Codex, and Antigravity recalls it automatically on the next prompt (and vice versa).
+- **Git worktree alignment:** Automatically resolves `.git` pointer files (`gitdir:` + `commondir`) back to the main repository root so `.claude/worktrees/*` and Codex threads share memory with your main checkout.
+- **Harness attribution:** Every saved memory and indexed session records its `source_app` (`antigravity`, `claude-code`, `codex`, `cursor`, `opencode`, `gemini-cli`, etc.).
+- **Zero-dependency fallback:** Degrades cleanly to zero-dependency Python stdlib SQLite FTS5 if vector packages aren't installed.
 
 ---
 
-## Quick Start
+## Harness Support Matrix
+
+| Harness | Auto-Installer | Lifecycle Hooks (Auto-Inject) | Background Transcript Auto-Ingest | Shared MCP Tools | Rules & Skill |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Google Antigravity** (IDE / 2.0 / `agy`) | `./scripts/install.sh` | `SessionStart`, `PreInvocation`, `Stop` | `transcript.jsonl` + artifacts | Yes (`stdio` + `recall.sock`) | `AGENTS.md` + `memory` |
+| **Claude Code** (`claude` CLI / Desktop) | `./scripts/install.sh --claude` | `SessionStart`, `UserPromptSubmit`, `Stop` | `~/.claude/projects/*/*.jsonl` + `memory/*.md` | Yes (`stdio` + `recall.sock`) | `CLAUDE.md` + `one-memory` |
+| **OpenAI / ChatGPT Codex** (`codex` CLI / App) | `./scripts/install.sh --codex` | `SessionStart`, `UserPromptSubmit`, `Stop` | `~/.codex/sessions/**/rollout-*.jsonl` | Yes (`stdio` + `recall.sock`) | `AGENTS.md` + `one-memory` |
+| **Cursor** | Manual snippet below | `sessionStart`, `beforeSubmitPrompt`, `stop` | Via MCP `memory_save` | Yes (`~/.cursor/mcp.json`) | `~/.cursor/skills/one-memory` |
+| **Gemini CLI** | Manual snippet below | `SessionStart`, `BeforeAgent`, `AfterAgent` | Via MCP `memory_save` | Yes (`~/.gemini/settings.json`) | `GEMINI.md` / skill |
+| **OpenCode** | Manual snippet below | — | Via MCP `memory_save` | Yes (`~/.config/opencode/opencode.json`) | `~/.config/opencode/skills/one-memory` |
+| **Claude Desktop / Windsurf / Cline / Roo / Zed** | Manual snippet below | — | Via MCP `memory_save` | Yes (any stdio `mcpServers` config) | Copy `AGENTS.md` rule |
+
+---
+
+## Quick Start (1-Command Setup)
 
 ```bash
-git clone https://github.com/zf0x00/antigravity-memory.git
-cd antigravity-memory
+git clone https://github.com/zf0x00/one-memory.git
+cd one-memory
 ./scripts/install.sh
 ```
 
 What `./scripts/install.sh` does:
-1. Creates `.venv` (prefers `uv venv --python 3.12`, falls back to `python3 -m venv` + `pip`) and installs `antigravity-memory[vector,dev]` (or FTS5-only `[dev]` with `--no-vectors`).
-2. Symlinks [`plugin/`](plugin/) to `~/.gemini/config/plugins/antigravity-memory`.
-3. Validates the plugin manifest/hooks with `agy plugin validate` if `agy` is installed.
+1. Creates `.venv` (prefers `uv venv --python 3.12`, falls back to `python3 -m venv` + `pip`) and installs `one-memory[vector,dev]` (pass `--no-vectors` for FTS5-only mode).
+2. Auto-detects installed harnesses (**Antigravity**, **Claude Code**, **OpenAI Codex**), or targets specific ones via `--all`, `--antigravity`, `--claude`, `--codex`, or `--harness=<name>`.
+3. Creates timestamped `.one-memory-bak-*` backups before safely merging hooks, MCP server config, shared policy rules, and skill symlinks (and cleans up any legacy `antigravity-memory` entries).
+4. Validates the Antigravity plugin via `agy plugin validate` when `agy` is installed.
 
-### Backfill Existing Chats (Optional)
+### Backfill Past Conversations (Optional)
 
-Import prior conversations across `~/.gemini/antigravity`, `~/.gemini/antigravity-cli`, and `~/.gemini/antigravity-ide`:
+Import existing chat history across Antigravity (`~/.gemini/antigravity*`), Claude Code (`~/.claude/projects`), and OpenAI Codex (`~/.codex/sessions`):
 
 ```bash
-.venv/bin/python -m antigravity_memory.cli import
+.venv/bin/one-memory import
 ```
 
-Then **restart Antigravity IDE** (or reload plugins/MCP) once so Antigravity loads the new plugin and starts the warm MCP server.
+Then **restart your harnesses once** so each tool loads the updated hooks and warm MCP server.
+
+To cleanly reverse all changes made by the installer at any time:
+
+```bash
+.venv/bin/one-memory uninstall --harness all
+```
+
+---
+
+## Connecting to Claude Code, Codex, and Other Harnesses
+
+Replace `/ABS/PATH/TO/one-memory` below with the absolute path where you cloned this repository.
+
+### 1. Claude Code (`claude` CLI & Desktop)
+
+**Option A — Automated (recommended):**
+
+```bash
+./scripts/install.sh --claude
+```
+
+**Option B — Manual configuration:**
+
+1. **Register the shared MCP server** (via `claude mcp add-json` or directly in `~/.claude.json`):
+
+```bash
+claude mcp add-json --scope user one-memory \
+  '{"type":"stdio","command":"/bin/sh","args":["-c","exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],"env":{"ONE_MEMORY_HARNESS":"claude-code"}}'
+```
+
+Or add under `"mcpServers"` in `~/.claude.json`:
+
+```json
+{
+  "mcpServers": {
+    "one-memory": {
+      "type": "stdio",
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],
+      "env": {
+        "ONE_MEMORY_HARNESS": "claude-code"
+      }
+    }
+  }
+}
+```
+
+2. **Add lifecycle hooks** in `~/.claude/settings.json` (merges cleanly alongside existing hooks) so Claude Code automatically injects `<ONE_MEMORY>` context on session start/prompt and indexes transcripts on `Stop`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" SessionStart claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" UserPromptSubmit claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" Stop claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+3. **Link the skill & shared rules** (optional, handled automatically by Option A):
+
+```bash
+ln -sfn /ABS/PATH/TO/one-memory/plugin/skills/memory ~/.claude/skills/one-memory
+```
+
+Append the policy in [`plugin/rules/AGENTS.md`](plugin/rules/AGENTS.md) to `~/.claude/CLAUDE.md`, then verify inside Claude Code with `claude mcp list` or `/mcp`.
+
+---
+
+### 2. OpenAI / ChatGPT Codex (`codex` CLI & Desktop App)
+
+**Option A — Automated (recommended):**
+
+```bash
+./scripts/install.sh --codex
+```
+
+**Option B — Manual configuration:**
+
+1. **Register the MCP server** in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.one-memory]
+command = "/bin/sh"
+args = ["-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""]
+
+[mcp_servers.one-memory.env]
+ONE_MEMORY_HARNESS = "codex"
+```
+
+2. **Add lifecycle hooks** in `~/.codex/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" SessionStart codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" UserPromptSubmit codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" Stop codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+3. **Link the skill & rules**: symlink `/ABS/PATH/TO/one-memory/plugin/skills/memory` to `~/.codex/skills/one-memory` and include [`plugin/rules/AGENTS.md`](plugin/rules/AGENTS.md) in `~/.codex/AGENTS.md`. Note that Codex's `Stop` handler automatically resolves rollouts from `~/.codex/state_5.sqlite` / `~/.codex/sessions` and skips Codex's mirrored `external_agent_session_imports.json` records to prevent duplicates.
+
+---
+
+### 3. Google Antigravity (IDE, 2.0, `agy` CLI)
+
+```bash
+./scripts/install.sh --antigravity
+```
+
+This symlinks [`plugin/`](plugin/) to `~/.gemini/config/plugins/one-memory`, wiring [`plugin/plugin.json`](plugin/plugin.json), [`plugin/hooks.json`](plugin/hooks.json), [`plugin/mcp_config.json`](plugin/mcp_config.json), [`plugin/rules/AGENTS.md`](plugin/rules/AGENTS.md), and [`plugin/skills/memory/SKILL.md`](plugin/skills/memory/SKILL.md) natively.
+
+---
+
+### 4. Cursor
+
+1. **Add MCP** to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
+
+```json
+{
+  "mcpServers": {
+    "one-memory": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],
+      "env": {
+        "ONE_MEMORY_HARNESS": "cursor"
+      }
+    }
+  }
+}
+```
+
+2. **(Optional) Add lifecycle hooks** to `~/.cursor/hooks.json` (`one-memory` natively outputs Cursor's `{"continue": true, "additional_context": "..."}` schema):
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" sessionStart cursor" }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" beforeSubmitPrompt cursor" }
+    ],
+    "stop": [
+      { "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" stop cursor" }
+    ]
+  }
+}
+```
+
+3. **Link the skill**:
+
+```bash
+ln -sfn /ABS/PATH/TO/one-memory/plugin/skills/memory ~/.cursor/skills/one-memory
+```
+
+---
+
+### 5. OpenCode
+
+OpenCode uses `"mcp"` with `"type": "local"`, a unified `"command"` array, and `"environment"` (not `"mcpServers"` or `"env"`). Add to `~/.config/opencode/opencode.json` (or repo `opencode.json`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "one-memory": {
+      "type": "local",
+      "command": ["/bin/sh", "-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],
+      "environment": {
+        "ONE_MEMORY_HARNESS": "opencode"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+Link the skill for OpenCode:
+
+```bash
+ln -sfn /ABS/PATH/TO/one-memory/plugin/skills/memory ~/.config/opencode/skills/one-memory
+```
+
+---
+
+### 6. Gemini CLI
+
+Add `mcpServers` and optional lifecycle hooks (`SessionStart`, `BeforeAgent`, `AfterAgent` — note Gemini CLI expects `timeout` in milliseconds) to `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "one-memory": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],
+      "env": {
+        "ONE_MEMORY_HARNESS": "gemini-cli"
+      }
+    }
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "one-memory-start",
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" SessionStart gemini-cli",
+            "timeout": 5000
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "name": "one-memory-recall",
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" BeforeAgent gemini-cli",
+            "timeout": 5000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "one-memory-stop",
+            "type": "command",
+            "command": "\"/ABS/PATH/TO/one-memory/plugin/scripts/hook.sh\" AfterAgent gemini-cli",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+---
+
+### 7. Claude Desktop, Windsurf, Cline, Roo Code & Any MCP Client
+
+Any client supporting standard stdio MCP servers can connect directly to `plugin/scripts/mcp-server.sh`. Set `ONE_MEMORY_HARNESS` to identify the client in saved memories (for example `claude-desktop`, `windsurf`, `cline`, `roo`, or `zed`), and pass `ONE_MEMORY_WORKSPACE_PATH` if the client spawns MCP servers outside your repo directory:
+
+```json
+{
+  "mcpServers": {
+    "one-memory": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"/ABS/PATH/TO/one-memory/plugin/scripts/mcp-server.sh\""],
+      "env": {
+        "ONE_MEMORY_HARNESS": "windsurf"
+      }
+    }
+  }
+}
+```
+
+Common config file locations:
+- **Claude Desktop (macOS):** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windsurf:** `~/.codeium/windsurf/mcp_config.json`
+- **Cline / Roo Code:** extension MCP settings (`cline_mcp_settings.json`)
+- **Zed:** `"context_servers"` in `~/.config/zed/settings.json`
+
+Tip: Paste [`plugin/rules/AGENTS.md`](plugin/rules/AGENTS.md) into the client's custom instructions / global rules so the agent automatically calls `memory_list` at conversation start and `memory_save` when decisions are made.
+
+---
+
+## Architecture
+
+1. **Cross-Harness Lifecycle Hooks ([`src/one_memory/hooks.py`](src/one_memory/hooks.py))**
+   - **`SessionStart` / `sessionStart`**: Refreshes recently modified or newly created workspace sessions across Antigravity, Claude Code, and Codex (including git worktrees), reads shared facts and recent sessions, and injects `<ONE_MEMORY>` in each harness's native schema (`injectSteps` for Antigravity, `hookSpecificOutput.additionalContext` for Claude Code / Codex / Gemini CLI, `additional_context` for Cursor).
+   - **`PreInvocation` / `UserPromptSubmit` / `BeforeAgent` / `beforeSubmitPrompt`**: Runs once per unique user prompt (deduped across multi-step tool loops) and skips trivial confirmations (`"yes"`, `"continue"`, `"ok"`). Queries the shared warm `RecallSocketServer` (`AF_UNIX`) for **`~12 ms`** hybrid semantic + BM25 recall without reloading ONNX weights.
+   - **`Stop` / `SessionEnd` / `AfterAgent` / `stop`**: Spawns a detached background worker to incrementally parse Antigravity `transcript.jsonl`, Claude Code `~/.claude/projects/*/*.jsonl`, or Codex `~/.codex/sessions/**/rollout-*.jsonl`, extract durable decisions/conventions/bugfixes (plus pending plan/todo tasks), and sync `zvec` embeddings.
+2. **Bounded Stdio MCP Server ([`src/one_memory/mcp_server.py`](src/one_memory/mcp_server.py))**
+   - Concurrent MCP processes across multiple open harnesses coordinate via `fcntl.flock` on `recall.sock.lock` so only one warm `RecallSocketServer` holds the socket without clobbering sibling clients.
+   - Exposes `memory_search`, `memory_save`, `memory_forget`, `memory_list`, `memory_session_detail` (with `offset` paging), `memory_reindex` (with optional `surfaces`), and `memory_prune` over JSON-RPC 2.0 `stdio`.
+   - Enforces a strict **`7,500`-character** compact JSON payload cap across search, list, and detail tools so responses stay inline (~1.8K tokens max) and never bloat context windows.
+3. **Cross-Harness Backfill & Worktree Alignment ([`src/one_memory/importer.py`](src/one_memory/importer.py))**
+   - Resolves git worktree `.git` pointer files back to the main repository root so `.claude/worktrees/*` and Codex threads share memory seamlessly with main workspace checkouts.
+   - Imports Antigravity logs, Claude Code transcripts + curated `~/.claude/projects/*/memory/*.md` project memories, and native Codex rollouts (skipping Codex's mirrored `external_agent_session_imports.json` duplicates).
 
 ---
 
@@ -80,13 +438,13 @@ Measured on **Apple Silicon (`macOS-26.6.2-arm64`, Python `3.12.13`, `zvec 0.8.1
 | Full local history FTS5 backfill (`595` sessions, `2,783` turns) | **`2.32 s`** (`256.5 sessions/s`, `1,199.8 turns/s`) |
 | Hard `7,500`-char cap under heavy stress (`30 × ~1.2 KB` turns, `limit=100`) | `memory_list`: **`7,064`** chars · `memory_search`: **`7,000`** chars · `memory_session_detail`: **`7,280`** chars |
 
-### 3. Real Antigravity IDE Chat Comparisons (Before vs. After)
+### 3. Real IDE Chat Comparisons (Before vs. After)
 
 - **Project implementation status check (repo WITH vs WITHOUT memory):**
-  - **With `antigravity-memory`:** **`29s`**, `28` steps, **`54.9K`** total tokens (`29.3K` conversation)
+  - **With `one-memory`:** **`29s`**, `28` steps, **`54.9K`** total tokens (`29.3K` conversation)
   - **Without memory:** `39s`, `32` steps, `60.0K` total tokens (`34.0K` conversation) → **`10s` faster & `5.1K` fewer tokens**
 - **Conceptual recall of chat-only decisions not present on disk (`zvec` vs filename/log grep):**
-  - **With `antigravity-memory`:** **`7s`**, `8` steps, **`24.8K`** total (`3K` conversation)
+  - **With `one-memory`:** **`7s`**, `8` steps, **`24.8K`** total (`3K` conversation)
   - **Without memory:** `39s`, `16` steps, `44.9K` total (`20K` conversation) → **`5.5×` faster & `6.7×` smaller conversation**
 - **Multi-session workspace recap (`10` prior sessions):** **`6s`**, `8` steps, **`30.2K`** total (`5.5K` conversation)
 - **Live cross-chat save → recall (`SessionStart` + `PreInvocation`):** Zero extra tool calls in Chat 2, **`4%` context (`813` conversation tokens)**
@@ -95,13 +453,13 @@ Measured on **Apple Silicon (`macOS-26.6.2-arm64`, Python `3.12.13`, `zvec 0.8.1
 
 ## Reproduce Benchmarks & Tests
 
-Run the full regression suite (`23` unit + end-to-end MCP/hook/`zvec` tests):
+Run the full regression suite (`29` unit + end-to-end cross-harness MCP/hook/`zvec` tests):
 
 ```bash
 .venv/bin/pytest -v tests
 ```
 
-Run the **reproducible synthetic benchmark** (isolated temporary SQLite + `zvec`, requires no existing Antigravity history — safe for clean machines and CI):
+Run the **reproducible synthetic benchmark** (isolated temporary SQLite + `zvec`, safe for clean machines and CI):
 
 ```bash
 .venv/bin/python benchmarks/run_benchmark.py --synthetic-only
@@ -113,7 +471,7 @@ Run the **full local benchmark** (adds FTS5 backfill throughput, disk footprint,
 .venv/bin/python benchmarks/run_benchmark.py --json-out benchmarks/latest_report.json
 ```
 
-*(Optional Apple Silicon embedding comparison)* Benchmark `BAAI/bge-small-en-v1.5` vs `Qwen/Qwen3-Embedding-0.6B-Q` (`CoreML`/`CPU`/`MLX`). Note that this downloads ~580 MB from HuggingFace on first run:
+*(Optional Apple Silicon embedding comparison)* Benchmark `BAAI/bge-small-en-v1.5` vs `Qwen/Qwen3-Embedding-0.6B-Q` (`CoreML`/`CPU`/`MLX`, downloads ~580 MB on first run):
 
 ```bash
 .venv/bin/python benchmarks/compare_qwen3_mac.py
@@ -123,39 +481,41 @@ Run the **full local benchmark** (adds FTS5 backfill throughput, disk footprint,
 
 ## MCP Tools & CLI
 
-Exposed MCP tools ([`src/antigravity_memory/mcp_server.py`](src/antigravity_memory/mcp_server.py)):
-- `memory_list`: List active memories and recent session summaries (recommended first call for recaps; `limit` default `8`, max `20`).
+Exposed MCP tools ([`src/one_memory/mcp_server.py`](src/one_memory/mcp_server.py)):
+- `memory_list`: List active memories and recent session summaries across connected harnesses (recommended first call for recaps; `limit` default `8`, max `20`).
 - `memory_search`: Hybrid BM25 + `zvec` RRF search across memories, sessions, and turns (`limit` default `6`, max `15`).
 - `memory_session_detail`: Paginated (`limit` default `10`, max `25`, plus `offset`) turn-by-turn inspection for a single `conversation_id`.
 - `memory_save` / `memory_forget`: Save or supersede (`replaces_id`) structured workspace or global facts (`fact`, `decision`, `preference`, `bugfix`, `architecture`, `convention`, `todo`), or delete stale memories.
-- `memory_reindex` / `memory_prune`: Rebuild/refresh local Antigravity transcripts into SQLite + `zvec`, or prune old `hook_state` and soft-deleted entries.
+- `memory_reindex` / `memory_prune`: Rebuild/refresh local Antigravity, Claude Code, and Codex transcripts into SQLite + `zvec`, or prune old `hook_state` and soft-deleted entries.
 
-Useful CLI subcommands ([`src/antigravity_memory/cli.py`](src/antigravity_memory/cli.py)):
+Useful CLI subcommands ([`src/one_memory/cli.py`](src/one_memory/cli.py)):
 
 ```bash
-.venv/bin/python -m antigravity_memory.cli status
-.venv/bin/python -m antigravity_memory.cli search "your query" --workspace /path/to/repo
-.venv/bin/python -m antigravity_memory.cli import --workspace /path/to/repo
-.venv/bin/python -m antigravity_memory.cli prune
+.venv/bin/one-memory status
+.venv/bin/one-memory search "your query" --workspace /path/to/repo
+.venv/bin/one-memory import --workspace /path/to/repo
+.venv/bin/one-memory install --harness all
+.venv/bin/one-memory prune
 ```
 
 ---
 
 ## Configuration
 
-Optional settings can be passed via environment variables or `~/.gemini/memory/config.json`:
+Optional settings can be passed via environment variables or `~/.gemini/memory/config.json` (all `ONE_MEMORY_*` settings also fall back cleanly to legacy `ANTIGRAVITY_MEMORY_*` environment variables):
 
-- `ANTIGRAVITY_MEMORY_DB`: Override SQLite path (default `~/.gemini/memory/memory.sqlite`)
-- `ANTIGRAVITY_MEMORY_ZVEC_DIR`: Override `zvec` index directory (default `~/.gemini/memory/zvec_index`)
-- `ANTIGRAVITY_MEMORY_EMBED_MODEL`: Embedding model (default `BAAI/bge-small-en-v1.5`; also supports `Qwen/Qwen3-Embedding-0.6B-Q` or `mlx-community/Qwen3-Embedding-0.6B-mxfp8`)
-- `ANTIGRAVITY_MEMORY_EMBED_BACKEND`: `auto`, `fastembed`, or `mlx` (Apple Silicon Metal via `mlx-embeddings`)
-- `ANTIGRAVITY_MEMORY_EMBED_DIM`: Optional Matryoshka dimension truncation (e.g. `384` or `256`)
-- `ANTIGRAVITY_MEMORY_ORT_PROVIDERS`: Optional ONNX Runtime providers (e.g. `CoreMLExecutionProvider,CPUExecutionProvider`)
-- `ANTIGRAVITY_MEMORY_ENABLE_VECTORS`: Set `false` to run SQLite FTS5-only mode
-- `ANTIGRAVITY_MEMORY_STARTUP_CHARS` / `ANTIGRAVITY_MEMORY_PRE_CHARS`: Hook character budgets (defaults `2400` / `1200`)
+- `ONE_MEMORY_DB`: Override SQLite path (default `~/.gemini/memory/memory.sqlite`)
+- `ONE_MEMORY_ZVEC_DIR`: Override `zvec` index directory (default `~/.gemini/memory/zvec_index`)
+- `ONE_MEMORY_HARNESS`: Tag saved memories by client (`antigravity`, `claude-code`, `codex`, `cursor`, `opencode`, `gemini-cli`, etc.)
+- `ONE_MEMORY_EMBED_MODEL`: Embedding model (default `BAAI/bge-small-en-v1.5`; also supports `Qwen/Qwen3-Embedding-0.6B-Q` or `mlx-community/Qwen3-Embedding-0.6B-mxfp8`)
+- `ONE_MEMORY_EMBED_BACKEND`: `auto`, `fastembed`, or `mlx` (Apple Silicon Metal via `mlx-embeddings`)
+- `ONE_MEMORY_EMBED_DIM`: Optional Matryoshka dimension truncation (e.g. `384` or `256`)
+- `ONE_MEMORY_ORT_PROVIDERS`: Optional ONNX Runtime providers (e.g. `CoreMLExecutionProvider,CPUExecutionProvider`)
+- `ONE_MEMORY_ENABLE_VECTORS`: Set `false` to run SQLite FTS5-only mode
+- `ONE_MEMORY_STARTUP_CHARS` / `ONE_MEMORY_PRE_CHARS`: Hook character budgets (defaults `2400` / `1200`)
 
 > [!NOTE]
-> If you update files under `src/antigravity_memory/` while Antigravity IDE is open, restart Antigravity (or reload the MCP server) so the long-lived `mcp-server.sh` process reloads the updated modules and schemas.
+> If you update files under `src/one_memory/` while a harness is open, restart that harness (or reload its MCP server) so its long-lived `mcp-server.sh` process reloads the updated modules and schemas.
 
 ## License
 

@@ -7,9 +7,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from antigravity_memory.config import MemoryConfig
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.hooks import dispatch_hook
+from one_memory.config import MemoryConfig
+from one_memory.db import MemoryStore
+from one_memory.hooks import dispatch_hook
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK_SH = REPO_ROOT / "plugin" / "scripts" / "hook.sh"
@@ -20,8 +20,8 @@ def test_hook_lifecycle_session_start_pre_invocation_and_stop(tmp_path: Path, mo
     gemini = tmp_path / ".gemini"
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True)
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "false")
     cfg = MemoryConfig.load()
 
     with MemoryStore(cfg.db_path) as store:
@@ -64,7 +64,7 @@ def test_hook_lifecycle_session_start_pre_invocation_and_stop(tmp_path: Path, mo
     )
     start_out = dispatch_hook("SessionStart", start_payload, cfg, spawn_workers=False)
     injected = start_out["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "<ANTIGRAVITY_MEMORY>" in injected
+    assert "<ONE_MEMORY>" in injected
     assert "Never mock PostgreSQL" in injected
     assert "Billing API Refactor" in injected
 
@@ -114,8 +114,8 @@ def test_hook_shell_wrapper_latency_and_json(tmp_path: Path) -> None:
     env = {
         "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
         "HOME": str(tmp_path),
-        "ANTIGRAVITY_GEMINI_HOME": str(gemini),
-        "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "false",
+        "ONE_MEMORY_GEMINI_HOME": str(gemini),
+        "ONE_MEMORY_ENABLE_VECTORS": "false",
     }
     payload = json.dumps(
         {
@@ -148,9 +148,9 @@ def test_mcp_stdio_end_to_end(tmp_path: Path) -> None:
     env = {
         "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
         "HOME": str(tmp_path),
-        "ANTIGRAVITY_GEMINI_HOME": str(gemini),
-        "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "false",
-        "ANTIGRAVITY_WORKSPACE_PATH": str(ws),
+        "ONE_MEMORY_GEMINI_HOME": str(gemini),
+        "ONE_MEMORY_ENABLE_VECTORS": "false",
+        "ONE_MEMORY_WORKSPACE_PATH": str(ws),
     }
 
     requests = [
@@ -205,7 +205,7 @@ def test_mcp_stdio_end_to_end(tmp_path: Path) -> None:
 
     lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
     assert [resp["id"] for resp in lines] == [1, 2, 3, 4, 5, 6]
-    assert lines[0]["result"]["serverInfo"]["name"] == "antigravity-memory"
+    assert lines[0]["result"]["serverInfo"]["name"] == "one-memory"
 
     tool_names = {t["name"] for t in lines[2]["result"]["tools"]}
     assert {
@@ -234,8 +234,8 @@ def test_pre_invocation_intent_gating_and_session_start_freshness(tmp_path: Path
     gemini = tmp_path / ".gemini"
     ws = tmp_path / "fresh_ws"
     ws.mkdir(parents=True)
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "false")
     cfg = MemoryConfig.load()
 
     with MemoryStore(cfg.db_path) as store:
@@ -333,8 +333,8 @@ def test_pre_invocation_intent_gating_and_session_start_freshness(tmp_path: Path
 
 def test_warm_recall_socket_and_prune(tmp_path: Path, monkeypatch) -> None:
     import math
-    from antigravity_memory.mcp_server import MemoryMCPServer, RecallSocketServer
-    from antigravity_memory.vector_store import ZvecVectorStore
+    from one_memory.mcp_server import MemoryMCPServer, RecallSocketServer
+    from one_memory.vector_store import ZvecVectorStore
 
     class _MiniEmbedder:
         def _vec(self, text: str) -> list[float]:
@@ -354,8 +354,8 @@ def test_warm_recall_socket_and_prune(tmp_path: Path, monkeypatch) -> None:
     gemini = tmp_path / ".gemini"
     ws = tmp_path / "sock_ws"
     ws.mkdir(parents=True)
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "true")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "true")
     cfg = MemoryConfig.load()
 
     embedder = _MiniEmbedder()
@@ -440,13 +440,13 @@ def test_warm_recall_socket_and_prune(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_mcp_response_budget_caps_search_list_and_session_detail(tmp_path: Path, monkeypatch) -> None:
-    from antigravity_memory.mcp_server import MCP_MAX_RESPONSE_CHARS, MemoryMCPServer
+    from one_memory.mcp_server import MCP_MAX_RESPONSE_CHARS, MemoryMCPServer
 
     gemini = tmp_path / ".gemini"
     ws = tmp_path / "budget_ws"
     ws.mkdir()
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "false")
     cfg = MemoryConfig.load()
 
     with MemoryStore(cfg.db_path) as store:

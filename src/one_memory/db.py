@@ -1,4 +1,4 @@
-"""SQLite FTS5 persistence layer for Antigravity workspace and global memory."""
+"""SQLite FTS5 persistence layer for OneMemory workspace and global memory."""
 
 from __future__ import annotations
 
@@ -139,9 +139,9 @@ class MemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self._init_schema()
 
@@ -173,6 +173,7 @@ class MemoryStore:
                 content_hash TEXT NOT NULL,
                 source_conversation_id TEXT NOT NULL DEFAULT '',
                 source_type TEXT NOT NULL DEFAULT 'explicit',
+                source_app TEXT NOT NULL DEFAULT 'antigravity',
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 confidence REAL NOT NULL DEFAULT 1.0,
                 status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'superseded', 'deleted')),
@@ -272,9 +273,12 @@ class MemoryStore:
             """
         )
         self._ensure_column("memories", "vector_synced", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("memories", "source_app", "TEXT NOT NULL DEFAULT 'antigravity'")
         self._ensure_column("sessions", "parent_conversation_id", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column("sessions", "nesting_depth", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("sessions", "open_tasks", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("sessions", "transcript_size", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("sessions", "transcript_mtime_ns", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("sessions", "vector_synced", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("turns", "vector_synced", "INTEGER NOT NULL DEFAULT 0")
         prev_version_row = self.conn.execute(
@@ -283,12 +287,47 @@ class MemoryStore:
         prev_version = int(prev_version_row["value"]) if prev_version_row else 0
         if prev_version < 3:
             self._migrate_sanitize_file_paths()
+        migrated_wt_row = self.conn.execute(
+            "SELECT value FROM meta WHERE key = 'worktree_roots_migrated'"
+        ).fetchone()
+        if not migrated_wt_row:
+            self._migrate_worktree_repo_roots()
+            self.conn.execute(
+                "INSERT INTO meta(key, value) VALUES('worktree_roots_migrated', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (str(SCHEMA_VERSION),),
         )
         self.conn.commit()
+
+    def _migrate_worktree_repo_roots(self) -> None:
+        """Align repo_root for stored git worktrees with their canonical main repository root."""
+        for table, pk_col in (("memories", "id"), ("sessions", "conversation_id"), ("turns", "id")):
+            rows = self.conn.execute(
+                f"SELECT DISTINCT workspace_path, repo_root FROM {table} WHERE workspace_path != ''"
+            ).fetchall()
+            for row in rows:
+                ws = str(row["workspace_path"] or "")
+                old_root = str(row["repo_root"] or "")
+                if not ws or "/.claude/worktrees/" not in ws and "/worktrees/" not in ws:
+                    dot_git = Path(ws) / ".git"
+                    if not dot_git.is_file():
+                        continue
+                new_root = find_git_root(ws)
+                if new_root and new_root != old_root:
+                    if table in ("memories", "sessions"):
+                        self.conn.execute(
+                            f"UPDATE {table} SET repo_root = ?, vector_synced = 0 WHERE workspace_path = ?",
+                            (new_root, ws),
+                        )
+                    else:
+                        self.conn.execute(
+                            f"UPDATE {table} SET repo_root = ?, vector_synced = 0 WHERE workspace_path = ?",
+                            (new_root, ws),
+                        )
 
     def _migrate_sanitize_file_paths(self) -> None:
         """One-time cleanup for URL-encoded or punctuated paths in sessions and turns."""
@@ -398,9 +437,11 @@ class MemoryStore:
         workspace_path: str = "",
         source_conversation_id: str = "",
         source_type: str = "explicit",
+        source_app: str = "antigravity",
         tags: Optional[list[str]] = None,
         confidence: float = 1.0,
         replaces_id: str = "",
+        updated_at: str = "",
     ) -> dict[str, Any]:
         """Insert or deduplicate an atomic memory, optionally superseding an older one."""
         cleaned = content.strip()
@@ -408,13 +449,14 @@ class MemoryStore:
             raise ValueError("Memory content cannot be empty")
         norm_scope = scope if scope in VALID_SCOPES else "workspace"
         norm_cat = category if category in VALID_CATEGORIES else "fact"
+        norm_app = (source_app or "antigravity").strip() or "antigravity"
         norm_ws = "" if norm_scope == "global" else normalize_workspace_path(workspace_path)
         if norm_scope == "workspace" and not norm_ws:
             norm_scope = "global"
         repo_root = find_git_root(norm_ws) if norm_ws else ""
         tag_list = sorted({str(t).strip() for t in (tags or []) if str(t).strip()})
         digest = content_hash(norm_scope, norm_ws, cleaned)
-        now = utc_now_iso()
+        now = updated_at or utc_now_iso()
 
         existing = self.conn.execute(
             "SELECT * FROM memories WHERE content_hash = ? AND status = 'active' LIMIT 1",
@@ -446,9 +488,9 @@ class MemoryStore:
             """
             INSERT INTO memories(
                 id, scope, workspace_path, repo_root, category, content, content_hash,
-                source_conversation_id, source_type, tags_json, confidence, status,
+                source_conversation_id, source_type, source_app, tags_json, confidence, status,
                 superseded_by, access_count, created_at, updated_at, last_accessed_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', 0, ?, ?, '')
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', 0, ?, ?, '')
             """,
             (
                 mem_id,
@@ -460,6 +502,7 @@ class MemoryStore:
                 digest,
                 source_conversation_id,
                 source_type,
+                norm_app,
                 json.dumps(tag_list),
                 float(confidence),
                 now,
@@ -571,6 +614,8 @@ class MemoryStore:
         parent_conversation_id: str = "",
         nesting_depth: int = 0,
         open_tasks: str = "",
+        transcript_size: int = 0,
+        transcript_mtime_ns: int = 0,
     ) -> None:
         """Insert or update a conversation session summary and its FTS row."""
         norm_ws = normalize_workspace_path(workspace_path)
@@ -585,8 +630,8 @@ class MemoryStore:
                 conversation_id, source_app, workspace_path, repo_root, title,
                 summary, user_goal, key_outcomes, files_touched_json, transcript_path,
                 step_count, last_indexed_step, parent_conversation_id, nesting_depth,
-                open_tasks, vector_synced, last_modified_at, created_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                open_tasks, transcript_size, transcript_mtime_ns, vector_synced, last_modified_at, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             ON CONFLICT(conversation_id) DO UPDATE SET
                 source_app = excluded.source_app,
                 workspace_path = CASE WHEN excluded.workspace_path != '' THEN excluded.workspace_path ELSE sessions.workspace_path END,
@@ -602,6 +647,8 @@ class MemoryStore:
                 parent_conversation_id = CASE WHEN excluded.parent_conversation_id != '' THEN excluded.parent_conversation_id ELSE sessions.parent_conversation_id END,
                 nesting_depth = MAX(sessions.nesting_depth, excluded.nesting_depth),
                 open_tasks = excluded.open_tasks,
+                transcript_size = CASE WHEN excluded.transcript_size > 0 THEN excluded.transcript_size ELSE sessions.transcript_size END,
+                transcript_mtime_ns = CASE WHEN excluded.transcript_mtime_ns > 0 THEN excluded.transcript_mtime_ns ELSE sessions.transcript_mtime_ns END,
                 vector_synced = CASE WHEN excluded.summary != sessions.summary OR excluded.last_indexed_step > sessions.last_indexed_step THEN 0 ELSE sessions.vector_synced END,
                 last_modified_at = MAX(sessions.last_modified_at, excluded.last_modified_at),
                 created_at = CASE WHEN sessions.created_at != '' THEN sessions.created_at ELSE excluded.created_at END
@@ -622,6 +669,8 @@ class MemoryStore:
                 parent_conversation_id,
                 int(nesting_depth),
                 open_tasks,
+                int(transcript_size),
+                int(transcript_mtime_ns),
                 last_modified_at,
                 created_at or last_modified_at or utc_now_iso(),
             ),
@@ -1145,6 +1194,18 @@ class MemoryStore:
         ).fetchone()["c"]
         total_sess = self.conn.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
         total_turns = self.conn.execute("SELECT COUNT(*) AS c FROM turns").fetchone()["c"]
+        sess_by_app = {
+            str(r["source_app"]): int(r["c"])
+            for r in self.conn.execute(
+                "SELECT source_app, COUNT(*) AS c FROM sessions GROUP BY source_app"
+            ).fetchall()
+        }
+        mem_by_app = {
+            str(r["source_app"]): int(r["c"])
+            for r in self.conn.execute(
+                "SELECT source_app, COUNT(*) AS c FROM memories WHERE status = 'active' GROUP BY source_app"
+            ).fetchall()
+        }
         ws_mem = 0
         ws_sess = 0
         if norm_ws:
@@ -1155,6 +1216,8 @@ class MemoryStore:
             "total_active_memories": int(total_mem),
             "total_sessions": int(total_sess),
             "total_turns": int(total_turns),
+            "sessions_by_app": sess_by_app,
+            "memories_by_app": mem_by_app,
             "workspace_path": norm_ws,
             "workspace_active_memories": ws_mem,
             "workspace_sessions": ws_sess,
@@ -1172,6 +1235,7 @@ class MemoryStore:
             "content": row["content"],
             "source_conversation_id": row["source_conversation_id"],
             "source_type": row["source_type"],
+            "source_app": row["source_app"] if "source_app" in row.keys() else "antigravity",
             "tags": json.loads(row["tags_json"] or "[]"),
             "confidence": float(row["confidence"]),
             "status": row["status"],
@@ -1199,6 +1263,8 @@ class MemoryStore:
             "parent_conversation_id": row["parent_conversation_id"] if "parent_conversation_id" in row.keys() else "",
             "nesting_depth": int(row["nesting_depth"]) if "nesting_depth" in row.keys() else 0,
             "open_tasks": row["open_tasks"] if "open_tasks" in row.keys() else "",
+            "transcript_size": int(row["transcript_size"]) if "transcript_size" in row.keys() else 0,
+            "transcript_mtime_ns": int(row["transcript_mtime_ns"]) if "transcript_mtime_ns" in row.keys() else 0,
             "last_modified_at": row["last_modified_at"],
             "created_at": row["created_at"],
         }

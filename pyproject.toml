@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "antigravity-memory"
-version = "0.1.0"
-description = "Persistent workspace-scoped cross-chat memory plugin, lifecycle hooks, and MCP server for Google Antigravity."
+name = "one-memory"
+version = "0.2.0"
+description = "OneMemory: persistent, workspace-scoped cross-harness memory for Antigravity, Claude Code, Codex, and MCP clients."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
@@ -20,7 +20,7 @@ dev = [
 ]
 
 [project.scripts]
-antigravity-memory = "antigravity_memory.cli:main"
+one-memory = "one_memory.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

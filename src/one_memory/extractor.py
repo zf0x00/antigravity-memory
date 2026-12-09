@@ -1,4 +1,4 @@
-"""Deterministic offline and optional LLM extractor for Antigravity session memories."""
+"""Deterministic offline and optional LLM extractor for OneMemory session memories."""
 
 from __future__ import annotations
 
@@ -167,6 +167,7 @@ def summarize_session(
     brain_dir: Optional[Path] = None,
     existing_title: str = "",
     existing_preview: str = "",
+    existing_open_tasks: str = "",
 ) -> dict[str, str]:
     """Build a compact structured summary from conversation turns and brain artifacts."""
     user_turns = [t["content"] for t in turns if t.get("role") == "user" and t.get("content")]
@@ -209,7 +210,7 @@ def summarize_session(
         parts.append(f"Goal: {user_goal}")
     if key_outcomes:
         parts.append(f"Outcome: {key_outcomes}")
-    open_tasks = _extract_open_tasks(brain_dir)
+    open_tasks = _extract_open_tasks(brain_dir) or existing_open_tasks.strip()
     if open_tasks:
         parts.append(f"Open tasks: {open_tasks}")
     if files_touched:

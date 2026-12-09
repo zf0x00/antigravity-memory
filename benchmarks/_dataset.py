@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from antigravity_memory.config import MemoryConfig
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.vector_store import LocalEmbedder, ZvecVectorStore
+from one_memory.config import MemoryConfig
+from one_memory.db import MemoryStore
+from one_memory.vector_store import LocalEmbedder, ZvecVectorStore
 
 BENCHMARK_CORPUS: list[dict[str, str]] = [
     {
@@ -125,9 +125,9 @@ def load_isolated_config(
 ) -> MemoryConfig:
     """Create a MemoryConfig isolated to base_dir while reusing a shared model cache."""
     tracked_keys = {
-        "ANTIGRAVITY_GEMINI_HOME": str(base_dir / ".gemini"),
-        "ANTIGRAVITY_MEMORY_MODELS_DIR": str(models_cache_dir),
-        "ANTIGRAVITY_MEMORY_ENABLE_VECTORS": "true",
+        "ONE_MEMORY_GEMINI_HOME": str(base_dir / ".gemini"),
+        "ONE_MEMORY_MODELS_DIR": str(models_cache_dir),
+        "ONE_MEMORY_ENABLE_VECTORS": "true",
     }
     if overrides:
         tracked_keys.update(overrides)

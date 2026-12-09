@@ -4,13 +4,19 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 PLUGIN_SRC="$REPO_ROOT/plugin"
-PLUGINS_DIR="${ANTIGRAVITY_GEMINI_HOME:-$HOME/.gemini}/config/plugins"
-TARGET_LINK="$PLUGINS_DIR/antigravity-memory"
+PLUGINS_DIR="${ONE_MEMORY_GEMINI_HOME:-${ANTIGRAVITY_GEMINI_HOME:-$HOME/.gemini}}/config/plugins"
+TARGET_LINK="$PLUGINS_DIR/one-memory"
 
 NO_VECTORS=0
+HARNESS_ARGS=""
 for arg in "$@"; do
   case "$arg" in
     --no-vectors) NO_VECTORS=1 ;;
+    --harness=*) HARNESS_ARGS="$HARNESS_ARGS --harness ${arg#--harness=}" ;;
+    --all) HARNESS_ARGS="$HARNESS_ARGS --harness all" ;;
+    --claude) HARNESS_ARGS="$HARNESS_ARGS --harness claude" ;;
+    --codex) HARNESS_ARGS="$HARNESS_ARGS --harness codex" ;;
+    --antigravity) HARNESS_ARGS="$HARNESS_ARGS --harness antigravity" ;;
   esac
 done
 
@@ -44,21 +50,31 @@ if [ ! -d "$REPO_ROOT/.venv" ]; then
   else
     echo "Warning: Neither uv nor python3 found; plugin hooks will fall back to system python3 (FTS5-only)."
   fi
+elif ! "$REPO_ROOT/.venv/bin/python" -c "import one_memory" >/dev/null 2>&1; then
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$REPO_ROOT/.venv/bin/python" -e "$REPO_ROOT[$EXTRAS]" || \
+      uv pip install --python "$REPO_ROOT/.venv/bin/python" -e "$REPO_ROOT[dev]"
+  else
+    "$REPO_ROOT/.venv/bin/pip" install -e "$REPO_ROOT[$EXTRAS]" || \
+      "$REPO_ROOT/.venv/bin/pip" install -e "$REPO_ROOT[dev]"
+  fi
 fi
 
-if [ -L "$TARGET_LINK" ] || [ -e "$TARGET_LINK" ]; then
-  rm -rf "$TARGET_LINK"
+PY_RUN="$REPO_ROOT/.venv/bin/python"
+if [ ! -x "$PY_RUN" ]; then
+  PY_RUN="$(command -v python3 || echo /usr/bin/python3)"
 fi
-ln -s "$PLUGIN_SRC" "$TARGET_LINK"
 
-echo "Installed plugin link: $TARGET_LINK -> $PLUGIN_SRC"
+export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+# shellcheck disable=SC2086
+"$PY_RUN" -m one_memory.cli install --repo-root "$REPO_ROOT" ${HARNESS_ARGS:-}
 
-if command -v agy >/dev/null 2>&1; then
+if command -v agy >/dev/null 2>&1 && [ -e "$TARGET_LINK" ]; then
   agy plugin validate "$TARGET_LINK" || true
 fi
 
 echo ""
 echo "Next steps:"
-echo "  1. (Optional) Backfill past Antigravity sessions:"
-echo "       $REPO_ROOT/.venv/bin/python -m antigravity_memory.cli import"
-echo "  2. Restart Antigravity IDE (or reload plugins/MCP) so the new plugin loads."
+echo "  1. (Optional) Backfill past sessions across Antigravity, Claude Code, and Codex:"
+echo "       $REPO_ROOT/.venv/bin/python -m one_memory.cli import"
+echo "  2. Restart Antigravity / Claude Code / ChatGPT Codex once so the updated hooks & MCP server load."

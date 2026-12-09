@@ -6,11 +6,11 @@ import json
 import sqlite3
 from pathlib import Path
 
-from antigravity_memory.config import MemoryConfig, normalize_workspace_path
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.extractor import extract_memories, summarize_session
-from antigravity_memory.importer import import_all_surfaces, read_direct_fallback_sessions
-from antigravity_memory.transcript import parse_transcript
+from one_memory.config import MemoryConfig, normalize_workspace_path
+from one_memory.db import MemoryStore
+from one_memory.extractor import extract_memories, summarize_session
+from one_memory.importer import import_all_surfaces, read_direct_fallback_sessions
+from one_memory.transcript import parse_transcript
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -178,8 +178,8 @@ def test_import_all_surfaces_and_fallback(tmp_path: Path, monkeypatch) -> None:
         ],
     )
 
-    monkeypatch.setenv("ANTIGRAVITY_GEMINI_HOME", str(gemini))
-    monkeypatch.setenv("ANTIGRAVITY_MEMORY_ENABLE_VECTORS", "false")
+    monkeypatch.setenv("ONE_MEMORY_GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("ONE_MEMORY_ENABLE_VECTORS", "false")
     cfg = MemoryConfig.load()
 
     fallback = read_direct_fallback_sessions(cfg, str(ws))
@@ -202,7 +202,7 @@ def test_import_all_surfaces_and_fallback(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_chunk_text_artifact_and_command_extraction(tmp_path: Path) -> None:
-    from antigravity_memory.transcript import chunk_text
+    from one_memory.transcript import chunk_text
 
     long_body = ("Paragraph one explaining setup.\n\n" * 35) + "Final root cause was pool exhaustion."
     chunks = chunk_text(long_body, max_chars=500, overlap=80)

@@ -1,10 +1,10 @@
 {
   "mcpServers": {
-    "antigravity-memory": {
+    "one-memory": {
       "command": "/bin/sh",
       "args": [
         "-c",
-        "exec \"${PLUGIN_ROOT:-$HOME/.gemini/config/plugins/antigravity-memory}/scripts/mcp-server.sh\""
+        "exec \"${PLUGIN_ROOT:-$HOME/.gemini/config/plugins/one-memory}/scripts/mcp-server.sh\""
       ]
     }
   }

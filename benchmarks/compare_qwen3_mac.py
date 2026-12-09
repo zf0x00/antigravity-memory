@@ -20,9 +20,9 @@ sys.path.insert(0, str(BENCH_DIR))
 from _dataset import BENCHMARK_CORPUS as CORPUS
 from _dataset import BENCHMARK_QUERIES as EVAL_QUERIES
 
-from antigravity_memory.config import MemoryConfig
-from antigravity_memory.db import MemoryStore
-from antigravity_memory.vector_store import LocalEmbedder, ZvecVectorStore
+from one_memory.config import MemoryConfig
+from one_memory.db import MemoryStore
+from one_memory.vector_store import LocalEmbedder, ZvecVectorStore
 
 
 def _eval_embedder(
@@ -44,22 +44,22 @@ def _eval_embedder(
         prev_env = {
             k: os.environ.get(k)
             for k in (
-                "ANTIGRAVITY_GEMINI_HOME",
-                "ANTIGRAVITY_MEMORY_MODELS_DIR",
-                "ANTIGRAVITY_MEMORY_EMBED_MODEL",
-                "ANTIGRAVITY_MEMORY_EMBED_BACKEND",
-                "ANTIGRAVITY_MEMORY_EMBED_DIM",
-                "ANTIGRAVITY_MEMORY_ORT_PROVIDERS",
-                "ANTIGRAVITY_MEMORY_ENABLE_VECTORS",
+                "ONE_MEMORY_GEMINI_HOME",
+                "ONE_MEMORY_MODELS_DIR",
+                "ONE_MEMORY_EMBED_MODEL",
+                "ONE_MEMORY_EMBED_BACKEND",
+                "ONE_MEMORY_EMBED_DIM",
+                "ONE_MEMORY_ORT_PROVIDERS",
+                "ONE_MEMORY_ENABLE_VECTORS",
             )
         }
-        os.environ["ANTIGRAVITY_GEMINI_HOME"] = str(tmp_dir / ".gemini")
-        os.environ["ANTIGRAVITY_MEMORY_MODELS_DIR"] = str(cache_dir)
-        os.environ["ANTIGRAVITY_MEMORY_EMBED_MODEL"] = model_name
-        os.environ["ANTIGRAVITY_MEMORY_EMBED_BACKEND"] = backend
-        os.environ["ANTIGRAVITY_MEMORY_EMBED_DIM"] = str(target_dim)
-        os.environ["ANTIGRAVITY_MEMORY_ORT_PROVIDERS"] = ",".join(providers)
-        os.environ["ANTIGRAVITY_MEMORY_ENABLE_VECTORS"] = "true"
+        os.environ["ONE_MEMORY_GEMINI_HOME"] = str(tmp_dir / ".gemini")
+        os.environ["ONE_MEMORY_MODELS_DIR"] = str(cache_dir)
+        os.environ["ONE_MEMORY_EMBED_MODEL"] = model_name
+        os.environ["ONE_MEMORY_EMBED_BACKEND"] = backend
+        os.environ["ONE_MEMORY_EMBED_DIM"] = str(target_dim)
+        os.environ["ONE_MEMORY_ORT_PROVIDERS"] = ",".join(providers)
+        os.environ["ONE_MEMORY_ENABLE_VECTORS"] = "true"
         try:
             cfg = MemoryConfig.load()
         finally:

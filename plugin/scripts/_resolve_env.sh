@@ -5,8 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 REPO_ROOT="$(cd "$PLUGIN_DIR/.." && pwd -P)"
 
-if [ -n "${ANTIGRAVITY_MEMORY_PYTHON:-}" ] && [ -x "$ANTIGRAVITY_MEMORY_PYTHON" ]; then
-  PY_BIN="$ANTIGRAVITY_MEMORY_PYTHON"
+CUSTOM_PY="${ONE_MEMORY_PYTHON:-${ANTIGRAVITY_MEMORY_PYTHON:-}}"
+if [ -n "$CUSTOM_PY" ] && [ -x "$CUSTOM_PY" ]; then
+  PY_BIN="$CUSTOM_PY"
 elif [ -x "$PLUGIN_DIR/.venv/bin/python" ]; then
   PY_BIN="$PLUGIN_DIR/.venv/bin/python"
 elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
